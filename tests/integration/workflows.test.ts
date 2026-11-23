@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
@@ -8,6 +8,7 @@ import { POST as login } from "@/app/api/auth/login/route";
 import { GET as getSession } from "@/app/api/auth/session/route";
 import { GET as listCollections, POST as createCollection } from "@/app/api/collections/route";
 import { POST as queueScan, GET as getScan } from "@/app/api/library/scan/route";
+import { GET as listLibraryDirectories } from "@/app/api/library/directories/route";
 import { POST as queueUpload } from "@/app/api/library/upload/route";
 import { GET as getUpload } from "@/app/api/library/uploads/[id]/route";
 import { POST as cancelUpload } from "@/app/api/library/uploads/[id]/cancel/route";
@@ -161,6 +162,20 @@ describe("authenticated library workflows", () => {
     await expect(active.json()).resolves.toMatchObject({ id: firstJob.id, status: "queued" });
   });
 
+  it("lists only the configured books directory when older root paths remain", async () => {
+    const configuredRoot = process.env.VEYLORA_BOOKS_DIR!;
+    await database.query(
+      "INSERT INTO library_directories(path, status) VALUES ($1, 'active'), ($2, 'active')",
+      [configuredRoot, `${configuredRoot}-legacy`],
+    );
+
+    const response = await listLibraryDirectories();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual([
+      expect.objectContaining({ path: configuredRoot, status: "active" }),
+    ]);
+  });
+
   it("paginates without a total-result cap and sorts across the full filtered result set", async () => {
     const headers = { "x-veylora-user-id": userId, "x-veylora-username": username };
     const firstPage = await listSeries(new Request("http://localhost/api/series?sort=title&limit=1&offset=0", { headers }));
@@ -217,5 +232,73 @@ describe("authenticated library workflows", () => {
       [job.id, userId],
     );
     expect(row.rows[0].cancel_requested).toBe(true);
+  });
+
+  it("queues a new series with its selected format and validated cover image", async () => {
+    const form = new FormData();
+    const seriesTitle = `Imported Cover ${randomUUID()}`;
+    const coverBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    form.append("seriesTitle", seriesTitle);
+    form.append("format", "Manhwa");
+    form.append("chapterNumbers", "1");
+    form.append("files", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])]), "Chapter 1.cbz");
+    form.append("cover", new Blob([coverBytes], { type: "image/png" }), "cover.png");
+
+    const uploaded = await queueUpload(new Request("http://localhost/api/library/upload", {
+      method: "POST",
+      headers: { host: "localhost", origin: "http://localhost", cookie },
+      body: form,
+    }));
+    expect(uploaded.status).toBe(202);
+    const job = await uploaded.json() as { id: string };
+    const row = await database.query<{
+      payload: {
+        format: string;
+        cover: { stagedName: string; extension: string };
+        chapters: { stagedName: string }[];
+      };
+    }>("SELECT payload FROM upload_jobs WHERE id = $1 AND user_id = $2", [job.id, userId]);
+
+    try {
+      expect(row.rows[0].payload).toMatchObject({
+        seriesTitle,
+        format: "Manhwa",
+        cover: { extension: ".png" },
+      });
+      expect(row.rows[0].payload.cover.stagedName).toMatch(/^[0-9a-f-]{36}\.cover$/i);
+      expect(row.rows[0].payload.chapters).toHaveLength(1);
+    } finally {
+      await cancelUpload(
+        jsonRequest(`/api/library/uploads/${job.id}/cancel`, "POST", {}, { cookie }),
+        { params: Promise.resolve({ id: job.id }) },
+      );
+      const stagingDirectory = path.join(process.env.VEYLORA_BOOKS_DIR!, ".veylora-upload-staging");
+      await Promise.all([
+        row.rows[0].payload.cover.stagedName,
+        ...row.rows[0].payload.chapters.map(({ stagedName }) => stagedName),
+      ].map(async (stagedName) => {
+        try {
+          await unlink(path.join(stagingDirectory, stagedName));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }));
+    }
+  });
+
+  it("rejects a cover upload whose bytes are not a supported image", async () => {
+    const form = new FormData();
+    form.append("seriesTitle", `Invalid Cover ${randomUUID()}`);
+    form.append("chapterNumbers", "1");
+    form.append("files", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])]), "Chapter 1.cbz");
+    form.append("cover", new Blob(["not an image"], { type: "image/png" }), "cover.png");
+
+    const response = await queueUpload(new Request("http://localhost/api/library/upload", {
+      method: "POST",
+      headers: { host: "localhost", origin: "http://localhost", cookie },
+      body: form,
+    }));
+
+    expect(response.status).toBe(415);
   });
 });

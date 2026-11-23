@@ -5,39 +5,13 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "@/server/db";
 import { readArchiveImage } from "@/server/archive";
+import { detectCoverImageType, MAX_COVER_BYTES } from "@/server/cover-image";
 import { apiError, assertSameOrigin, HttpError } from "@/server/http";
 import { getBooksRoot, isWithinRoot, resolveBooksFile } from "@/server/filesystem";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const MAX_COVER_BYTES = 20 * 1024 * 1024;
-const AVIF_BRANDS = new Set(["avif", "avis"]);
 const COVER_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif"]);
-
-function imageType(bytes: Buffer) {
-  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return { extension: ".png", contentType: "image/png" };
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return { extension: ".jpg", contentType: "image/jpeg" };
-  }
-  if (bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6))) {
-    return { extension: ".gif", contentType: "image/gif" };
-  }
-  if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {
-    return { extension: ".webp", contentType: "image/webp" };
-  }
-  if (bytes.length >= 16 && bytes.toString("ascii", 4, 8) === "ftyp") {
-    const compatibleBrands = [bytes.toString("ascii", 8, 12)];
-    for (let offset = 16; offset + 4 <= Math.min(bytes.length, 64); offset += 4) {
-      compatibleBrands.push(bytes.toString("ascii", offset, offset + 4));
-    }
-    if (compatibleBrands.some((brand) => AVIF_BRANDS.has(brand))) {
-      return { extension: ".avif", contentType: "image/avif" };
-    }
-  }
-  return null;
-}
 
 function coverResponse(bytes: Buffer, contentType: string) {
   const body = new Uint8Array(bytes.byteLength);
@@ -110,7 +84,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
           throw new HttpError(403, "The configured cover image is outside its series directory.");
         }
         const image = await readFile(coverPath);
-        const contentType = imageType(image)?.contentType;
+        const contentType = detectCoverImageType(image)?.contentType;
         if (!contentType) throw new HttpError(415, "The configured cover image is not a supported image.");
         return coverResponse(image, contentType);
       } catch (error) {
@@ -127,7 +101,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         const coverStat = await stat(coverPath);
         if (coverStat.size > MAX_COVER_BYTES) throw new HttpError(413, "The discovered cover image exceeds the 20 MiB limit.");
         const image = await readFile(coverPath);
-        const contentType = imageType(image)?.contentType;
+        const contentType = detectCoverImageType(image)?.contentType;
         if (contentType) return coverResponse(image, contentType);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -181,7 +155,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!(file instanceof File) || !file.size) throw new HttpError(400, "Choose an image file to upload.");
     if (file.size > MAX_COVER_BYTES) throw new HttpError(413, "Cover images must be 20 MiB or smaller.");
     const bytes = Buffer.from(await file.arrayBuffer());
-    const type = imageType(bytes);
+    const type = detectCoverImageType(bytes);
     if (!type) throw new HttpError(415, "Choose a JPEG, PNG, WebP, AVIF, or GIF image.");
 
     client = await pool.connect();

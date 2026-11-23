@@ -1,3 +1,5 @@
+import type { SeriesFormat } from "@/types/library";
+
 export type BookChapterUpload = {
   file: File;
   chapterNumber: number;
@@ -10,6 +12,8 @@ export type BookUploadDetails = {
   authorName?: string;
   description?: string;
   genres?: string;
+  format?: SeriesFormat;
+  cover?: File;
 };
 
 export type BookUploadResult = {
@@ -44,6 +48,8 @@ export async function uploadBookArchives(
     if (details.authorName?.trim()) body.append("authorName", details.authorName.trim());
     if (details.description?.trim()) body.append("description", details.description.trim());
     if (details.genres?.trim()) body.append("genres", details.genres.trim());
+    if (details.format) body.append("format", details.format);
+    if (details.cover) body.append("cover", details.cover, details.cover.name);
   } else {
     throw new Error("Choose an existing series or enter a name for a new one.");
   }

@@ -1,11 +1,12 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   serverExternalPackages: ["node-unrar-js"],
   // Security & Performance Headers
   poweredByHeader: false,
 
-  allowedDevOrigins: ['192.168.1.37'],
+  allowedDevOrigins: ['192.168.1.37','books.maheshbabu11.dev'],
 
   // Optimization settings
   compress: true,

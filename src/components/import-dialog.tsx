@@ -5,6 +5,7 @@ import { ArrowUpRight, Library, Plus, Upload, X } from "lucide-react";
 import { uploadBookArchives, type BookUploadResult } from "@/services/import";
 import { fetchJson, useSeriesList } from "@/services/library";
 import type { ImportSeriesTarget } from "@/components/import-series-context";
+import { SERIES_FORMATS, type SeriesFormat } from "@/types/library";
 
 type Props = {
   scanning: boolean;
@@ -29,6 +30,8 @@ export function ImportDialog({ scanning, initialSeries, onClose, onScanLibrary, 
   const [seriesMode, setSeriesMode] = useState<"new" | "existing">(initialSeries ? "existing" : "new");
   const [seriesTitle, setSeriesTitle] = useState("");
   const [seriesId, setSeriesId] = useState(initialSeries?.id ?? "");
+  const [seriesFormat, setSeriesFormat] = useState<SeriesFormat>("Manga");
+  const [coverFile, setCoverFile] = useState<File | null>(null);
   const [authorName, setAuthorName] = useState("");
   const [description, setDescription] = useState("");
   const [genres, setGenres] = useState("");
@@ -83,7 +86,7 @@ export function ImportDialog({ scanning, initialSeries, onClose, onScanLibrary, 
       const result = await uploadBookArchives({
         ...(seriesMode === "existing" ? { seriesId } : { seriesTitle }),
         chapters,
-        ...(seriesMode === "new" ? { authorName, description, genres } : {}),
+        ...(seriesMode === "new" ? { authorName, description, genres, format: seriesFormat, cover: coverFile ?? undefined } : {}),
       }, setUploadProgress, setUploadJobId, (progress, total, status) => {
         setJobProgress({ progress, total });
         setJobStatus(status);
@@ -150,6 +153,34 @@ export function ImportDialog({ scanning, initialSeries, onClose, onScanLibrary, 
               {!loadingSeries && !seriesError && existingSeries.length === 0 && <small>No series found yet. Create a new series or scan your library first.</small>}
             </label>
           )}
+          {seriesMode === "new" && <>
+            <label className="import-upload-field">
+              <span>Series type</span>
+              <select value={seriesFormat} onChange={(event) => setSeriesFormat(event.target.value as SeriesFormat)} disabled={uploading || scanning}>
+                {SERIES_FORMATS.map((format) => <option value={format} key={format}>{format}</option>)}
+              </select>
+            </label>
+            <label className="import-upload-field">
+              <span>Cover image <b>Optional</b></span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
+                disabled={uploading || scanning}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0] ?? null;
+                  if (file && file.size > 20 * 1024 * 1024) {
+                    setCoverFile(null);
+                    setError("Cover images must be 20 MiB or smaller.");
+                    event.currentTarget.value = "";
+                    return;
+                  }
+                  setError("");
+                  setCoverFile(file);
+                }}
+              />
+              <small>{coverFile ? `${coverFile.name} selected` : "JPEG, PNG, WebP, AVIF, or GIF · 20 MiB maximum"}</small>
+            </label>
+          </>}
           <label className="import-upload-field">
             <span>Chapter archives <b>Required</b></span>
             <input type="file" accept=".cbz,.zip,.cbr,application/zip,application/vnd.rar,application/x-rar-compressed" multiple required disabled={uploading || scanning} onChange={(event) => selectFiles(Array.from(event.currentTarget.files ?? []))} />

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { lstat, mkdir, readdir, realpath, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PoolClient } from "pg";
 import { z } from "zod";
+import { detectCoverImageType, MAX_COVER_BYTES } from "./cover-image";
 import {
   hasArchivePromotionMarker,
   isArchivePromotionComplete,
@@ -15,6 +16,7 @@ import { listArchiveImages } from "./archive";
 import { pool } from "./db";
 import { findSeriesCoverImage, getBooksRoot, isWithinRoot } from "./filesystem";
 import { metadataSlug } from "./metadata";
+import { SERIES_FORMATS } from "@/types/library";
 
 const POLL_INTERVAL_MS = 1_500;
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -26,6 +28,11 @@ const uploadPayloadSchema = z.object({
   seriesTitle: z.string().trim().min(1).max(100).optional(),
   authorName: z.string().max(160).optional(),
   description: z.string().max(5000).optional(),
+  format: z.enum(SERIES_FORMATS).optional(),
+  cover: z.object({
+    stagedName: z.string().regex(/^[0-9a-f-]{36}\.cover$/i),
+    extension: z.enum([".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif"]),
+  }).optional(),
   genreNames: z.array(z.string().min(1).max(64)).max(20),
   chapters: z.array(z.object({
     stagedName: z.string().regex(/^[0-9a-f-]{36}\.(cbz|zip|cbr)$/i),
@@ -33,6 +40,7 @@ const uploadPayloadSchema = z.object({
     extension: z.enum([".cbz", ".zip", ".cbr"]),
   })).min(1).max(100),
 }).refine((payload) => Boolean(payload.seriesId) !== Boolean(payload.seriesTitle))
+  .refine((payload) => !payload.seriesId || (!payload.format && !payload.cover))
   .refine((payload) => new Set(payload.chapters.map(({ chapterNumber }) => chapterNumber)).size === payload.chapters.length);
 
 type UploadPayload = z.infer<typeof uploadPayloadSchema>;
@@ -158,6 +166,15 @@ async function removeStagedFiles(stagingDirectory: string, payload: UploadPayloa
       }
     }
   }));
+  if (payload.cover) {
+    try {
+      await unlink(path.join(stagingDirectory, payload.cover.stagedName));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error("[upload] could not remove staged cover image", { stagedName: payload.cover.stagedName, error });
+      }
+    }
+  }
 }
 
 async function removePromotedFiles(
@@ -175,6 +192,69 @@ async function removePromotedFiles(
       }
     }
   }
+  if (!payload.cover) return;
+
+  const stagedName = payload.cover.stagedName;
+  const coverId = stagedName.slice(0, -".cover".length);
+  const sourcePath = path.join(stagingDirectory, stagedName);
+  const targetPath = path.join(directory, `.veylora-cover-${coverId}${payload.cover.extension}`);
+  const temporaryPath = path.join(directory, `.veylora-cover-upload-${coverId}.tmp`);
+  try {
+    const sourceInfo = await lstat(sourcePath);
+    const targetInfo = await lstat(targetPath);
+    if (sourceInfo.isFile() && !sourceInfo.isSymbolicLink()
+      && targetInfo.isFile() && !targetInfo.isSymbolicLink()
+      && (await readFile(sourcePath)).equals(await readFile(targetPath))) {
+      await unlink(targetPath);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("[upload] could not remove a cancelled cover image", { targetPath, error });
+    }
+  }
+  await unlink(temporaryPath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("[upload] could not remove a temporary cover image", { temporaryPath, error });
+    }
+  });
+}
+
+async function validateStagedCover(stagingDirectory: string, cover: UploadPayload["cover"]) {
+  if (!cover) return undefined;
+  const sourcePath = path.join(stagingDirectory, cover.stagedName);
+  const info = await lstat(sourcePath);
+  if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_COVER_BYTES) {
+    throw new Error("The staged cover image is not a regular file or exceeds the 20 MiB limit.");
+  }
+  const bytes = await readFile(sourcePath);
+  const imageType = detectCoverImageType(bytes);
+  if (!imageType || imageType.extension !== cover.extension) {
+    throw new Error("The staged cover image is not a supported or valid image.");
+  }
+  return bytes;
+}
+
+async function promoteStagedCover(directory: string, cover: NonNullable<UploadPayload["cover"]>, bytes: Buffer) {
+  const coverId = cover.stagedName.slice(0, -".cover".length);
+  const targetPath = path.join(directory, `.veylora-cover-${coverId}${cover.extension}`);
+  const temporaryPath = path.join(directory, `.veylora-cover-upload-${coverId}.tmp`);
+  try {
+    await unlink(temporaryPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await writeFile(temporaryPath, bytes, { flag: "wx", mode: 0o600 });
+  try {
+    await rename(temporaryPath, targetPath);
+  } catch (error) {
+    await unlink(temporaryPath).catch((cleanupError: unknown) => {
+      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error("[upload] could not remove a temporary cover image", { temporaryPath, error: cleanupError });
+      }
+    });
+    throw error;
+  }
+  return targetPath;
 }
 
 async function queueScanWithinTransaction(client: PoolClient) {
@@ -264,6 +344,7 @@ async function saveSeriesMetadata(
   payload: UploadPayload,
   directory: string,
   root: string,
+  uploadedCoverPath?: string,
 ) {
   const libraryDirectory = await client.query(
     `INSERT INTO library_directories(path, status)
@@ -288,23 +369,27 @@ async function saveSeriesMetadata(
     const firstChapter = payload.chapters[0];
     const firstArchive = path.join(directory, `Chapter ${String(firstChapter.chapterNumber).padStart(3, "0")}${firstChapter.extension}`);
     const series = await client.query(
-      `INSERT INTO series(title, description, source_path, directory_id, cover_path, cover_image_path)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO series(title, format, description, source_path, directory_id, cover_path, cover_image_path, custom_cover_path)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT(source_path) DO UPDATE SET
          title = COALESCE(series.title_override, EXCLUDED.title),
-         description = CASE WHEN $7::boolean THEN EXCLUDED.description ELSE series.description END,
+         format = EXCLUDED.format,
+         description = CASE WHEN $9::boolean THEN EXCLUDED.description ELSE series.description END,
          directory_id = EXCLUDED.directory_id,
          cover_path = COALESCE(series.cover_path, EXCLUDED.cover_path),
          cover_image_path = COALESCE(EXCLUDED.cover_image_path, series.cover_image_path),
+         custom_cover_path = COALESCE(EXCLUDED.custom_cover_path, series.custom_cover_path),
          updated_at = now()
        RETURNING id`,
       [
         payload.seriesTitle,
+        payload.format ?? "Manga",
         payload.description ?? "",
         directory,
         libraryDirectory.rows[0].id,
         firstArchive,
         coverImagePath,
+        uploadedCoverPath ?? null,
         Boolean(payload.description),
       ],
     );
@@ -371,8 +456,12 @@ async function processUpload(job: ClaimedUploadJob, workerId: string) {
 
   try {
     if (await cancellationRequested(job.id, workerId)) throw new UploadCancelled();
+    const coverBytes = await validateStagedCover(stagingDirectory, payload.cover);
     await validateArchives(stagedPaths, job.id, workerId);
     await promoteArchives(stagingDirectory, directory, payload, job.id, workerId);
+    const uploadedCoverPath = payload.cover && coverBytes
+      ? await promoteStagedCover(directory, payload.cover, coverBytes)
+      : undefined;
 
     const client = await pool.connect();
     let completed = false;
@@ -386,7 +475,7 @@ async function processUpload(job: ClaimedUploadJob, workerId: string) {
       );
       if (!jobState.rows[0] || jobState.rows[0].cancel_requested) throw new UploadCancelled();
 
-      const result = await saveSeriesMetadata(client, payload, directory, root);
+      const result = await saveSeriesMetadata(client, payload, directory, root, uploadedCoverPath);
         await queueScanWithinTransaction(client);
       await client.query(
         `UPDATE upload_jobs

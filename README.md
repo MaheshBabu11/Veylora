@@ -9,12 +9,15 @@ Veylora is a local-first library and reader for manga, manhwa, manhua, webtoons,
 - Import and organize CBZ, ZIP, and CBR chapters, with chapter numbers supplied by the user.
 - Browse and search series, edit metadata and formats, assign genres, and upload covers.
 - Read chapters in vertical or single-page mode, with reading progress saved per account.
+- Serve responsive WebP reader variants where appropriate while preserving animated GIFs and bounding derived-image cache usage.
 - Organize favorites and collections, and manage appearance and reader preferences.
 - Manage account usernames and passwords from the profile dialog.
 - Automatically detect added or updated archives and `cover.*` images and queue library indexing; automatic scanning can be disabled in Settings.
 - Persist scan jobs in PostgreSQL, recover abandoned work after a worker lease expires, retry transient failures, and cancel or retry scans from Settings.
+- Process uploads as durable background jobs; promotion uses hard links when supported and an exclusive-copy fallback on filesystems that reject hard links, without overwriting existing chapters.
 - Keep original archives in a configurable directory; serve pages on demand and cache them locally.
 - Track scans and view library and cache storage usage.
+- Expose token-protected Prometheus metrics with ready-to-load alert rules for application health, workers, job queues, and books storage.
 
 ## Technology
 
@@ -59,6 +62,25 @@ Veylora is a local-first library and reader for manga, manhwa, manhua, webtoons,
 
 5. Create the first account from the sign-in page. It adopts the existing `local` profile so its reading data is preserved; further accounts can be registered there. Each account has its own reading progress, status, favorites, bookmarks, collections, and personal preferences. The archive library and metadata are shared.
 
+## Run with Docker Compose
+
+The Compose setup runs the production app in one container and connects it to PostgreSQL already running on the host. It bind-mounts the archive directory at the same absolute path inside the container by default, preserving archive paths already stored in PostgreSQL, and keeps the page cache in a named volume. If `DATABASE_URL` uses `localhost`, `127.0.0.1`, or `::1`, the container entrypoint maps that host to `host.docker.internal`; any other database hostname is left unchanged.
+
+1. Copy `docker.env.example` to `.env` and set `DATABASE_URL`, `VEYLORA_BOOKS_HOST_PATH`, and `VEYLORA_BOOKS_DIR`. Compose loads the application environment from `.env`; keep `VEYLORA_BOOKS_DIR` equal to the absolute archive-path prefix already stored in PostgreSQL, as it is also the container-side mount target. The entrypoint maps localhost database URLs to `host.docker.internal`.
+2. Ensure the host PostgreSQL server accepts connections from Docker's bridge network, and that the host books directory exists and is writable by the container's `node` user (UID 1000 by default).
+3. Build and start the app:
+
+   ```sh
+   docker compose up --build -d
+   docker compose logs -f app
+   ```
+
+   The container applies pending migrations before starting Next.js. Open [http://localhost:3000](http://localhost:3000), or use the configured `VEYLORA_PORT`.
+
+4. Stop the app with `docker compose down`. The `veylora-cache` volume and host books directory are retained. `docker compose down -v` also removes the cache volume.
+
+The application container intentionally does not include PostgreSQL backup utilities. Run `npm run db:backup` and `npm run db:restore` from a host with compatible `pg_dump`/`pg_restore` tools, or use a separate PostgreSQL client container. The database and books directory must still be backed up together. Compose runs one application instance because each instance starts scan/upload workers and a filesystem watcher.
+
 ## Configuration
 
 | Variable | Required | Default | Description |
@@ -67,6 +89,7 @@ Veylora is a local-first library and reader for manga, manhwa, manhua, webtoons,
 | `VEYLORA_BOOKS_DIR` | No | `/mnt/data/Docker/books` | Directory containing uploaded and existing archives. |
 | `VEYLORA_CACHE_DIR` | No | `./storage/cache` | On-disk cache for pages served from archives. |
 | `DATABASE_POOL_SIZE` | No | `10` | Maximum PostgreSQL connections in the application pool. |
+| `VEYLORA_METRICS_TOKEN` | No | Disabled | Secret of at least 32 characters used to authorize Prometheus requests to `/api/metrics`. |
 
 Account registration is open to users who can reach the app. Use it only on a trusted network; the app currently has no invitation or administrator controls. Automatic scanning is a shared library setting.
 
@@ -86,7 +109,7 @@ Uploads are stored under `VEYLORA_BOOKS_DIR`, grouped by series and named with t
 
 The import dialog accepts up to 100 CBZ, ZIP, or CBR archives per request (up to 2 GiB per archive and 4 GiB total per request). Existing files are not overwritten. Supported page images include JPG/JPEG, PNG, WebP, AVIF, and GIF. CBR reading uses `node-unrar-js`; multi-volume RAR archives are not supported.
 
-Original archives remain in the configured books directory. Veylora reads pages on demand rather than extracting archives to arbitrary locations. The cache can be cleared from the app's settings.
+Original archives remain in the configured books directory. Veylora reads pages on demand rather than extracting archives to arbitrary locations. Upload promotion avoids overwriting existing chapters, prefers hard links when the filesystem supports them, and falls back to an exclusive copy for filesystems such as VFAT that reject hard links. The cache can be cleared from the app's settings.
 
 To use a folder cover automatically, place an image named `cover.jpg`, `cover.png`, `cover.webp`, `cover.avif`, or `cover.gif` directly inside the series folder. Library scans and imports update existing series entries to use the discovered cover; an explicitly uploaded or selected cover remains preferred.
 
@@ -101,6 +124,10 @@ To use a folder cover automatically, place an image named `cover.jpg`, `cover.pn
 | `npm run lint` | Run ESLint. |
 | `npm run db:migrate` | Apply unapplied database migrations. |
 | `npm run db:reset -- --confirm` | Destructively reset application data in the local `books` database. |
+| `npm run db:backup` | Write a compressed PostgreSQL backup under `backups/`. |
+| `npm run db:restore -- <dump-file> --confirm` | Restore a backup to the local `books` database. |
+| `npm run test:integration` | Run API and workflow tests against an isolated temporary schema. |
+| `npm run benchmark:library` | Measure library pagination, search, and chapter-count sorting on generated data. |
 
 The database reset command requires the explicit `--confirm` flag, refuses non-local databases and active scans, preserves schema and migration history, and does not delete archive files. Back up your database before using it.
 
@@ -116,6 +143,8 @@ src/
   types/               Shared domain types
 drizzle/migrations/    PostgreSQL migrations
 scripts/               Migration and local reset scripts
+tests/                 Integration tests and synthetic library benchmark
+monitoring/            Prometheus alert rules
 ```
 
 ## Current limitations
@@ -123,6 +152,6 @@ scripts/               Migration and local reset scripts
 - User registration is open, and there are no administrator roles, invitations, or password recovery.
 - The scan and upload workers run in the Next.js Node process. Queued work survives restarts; abandoned jobs are reclaimed after a five-minute lease and retried up to three attempts with backoff. Upload bytes are received and staged during the request, while archive validation, promotion, and indexing run asynchronously.
 - Offline changes, cross-device synchronization, and automated conflict resolution are not implemented.
-- Responsive reader image variants and production-scale performance/security validation remain outstanding.
+- Production-scale load testing and broader deployment security validation remain outstanding.
 
 See [docs/operations.md](docs/operations.md) for deployment, monitoring, backup, restore, and troubleshooting guidance, and [CHECKLIST.md](CHECKLIST.md) and [DELIVERY_PHASES.md](DELIVERY_PHASES.md) for implementation and remaining verification work. No license has been selected for this repository yet.

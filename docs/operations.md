@@ -44,6 +44,19 @@ Run `npm run benchmark:library` to measure the repository's paginated title list
 
 Veylora requires a long-running Node.js server, not an Edge or serverless runtime. The Node process starts the scan worker, upload worker, and filesystem watcher through Next.js instrumentation. Keep the process running and give it access to the same PostgreSQL database and persistent archive/cache directories on every restart. Use a single application instance for a local installation; additional instances also start filesystem watchers and background workers.
 
+### Docker Compose
+
+The repository includes a production `Dockerfile` and a Compose service for the app. Copy `docker.env.example` to `.env`, set `DATABASE_URL`, `VEYLORA_BOOKS_HOST_PATH`, and `VEYLORA_BOOKS_DIR`, then run:
+
+```sh
+docker compose up --build -d
+docker compose logs -f app
+```
+
+Compose loads application variables from `.env`, exposes the app on `VEYLORA_PORT` (3000 by default), bind-mounts `VEYLORA_BOOKS_HOST_PATH` at `VEYLORA_BOOKS_DIR`, and stores the cache in the named `veylora-cache` volume. Set `VEYLORA_BOOKS_DIR` to the absolute path prefix already stored in PostgreSQL to preserve existing archive paths. The image runs as the non-root `node` user (UID 1000); make sure it can read and write the mounted books directory. The container entrypoint maps `localhost`, `127.0.0.1`, and `::1` in `DATABASE_URL` to `host.docker.internal`; other hostnames are preserved. The Compose file adds the host-gateway mapping; PostgreSQL must also listen on an address reachable from the Docker network and allow that network in `pg_hba.conf`.
+
+The container applies database migrations before starting Next.js. Keep this deployment to one app instance because each process starts its own workers and filesystem watcher. The app container does not install `pg_dump`/`pg_restore`; run backups and restores from a host or a separate PostgreSQL client container with tools compatible with the database server. `docker compose down` retains the books and cache; `docker compose down -v` deletes the cache volume. Database backups remain separate and must be coordinated with the archive-directory backup.
+
 For a deployment, install the locked dependencies, configure `.env.local` or the service environment, then apply migrations and build the app:
 
 ```sh
