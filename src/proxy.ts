@@ -8,6 +8,11 @@ const publicPaths = new Set([
   "/api/auth/session",
   "/api/auth/logout",
   "/api/health",
+  "/manifest.webmanifest",
+  "/sw.js",
+  "/offline.html",
+  "/icon-192x192.png",
+  "/icon-512x512.png",
 ]);
 
 export async function proxy(request: NextRequest) {

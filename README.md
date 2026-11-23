@@ -9,6 +9,7 @@ Veylora is a local-first library and reader for manga, manhwa, manhua, webtoons,
 - Import and organize CBZ, ZIP, and CBR chapters, with chapter numbers supplied by the user.
 - Browse and search series, edit metadata and formats, assign genres, and upload covers.
 - Read chapters in vertical or single-page mode, with reading progress saved per account.
+- Install Veylora as a PWA on supported browsers, with a lightweight offline fallback page.
 - Serve responsive WebP reader variants where appropriate while preserving animated GIFs and bounding derived-image cache usage.
 - Organize favorites and collections, and manage appearance and reader preferences.
 - Manage account usernames and passwords from the profile dialog.
@@ -151,7 +152,7 @@ monitoring/            Prometheus alert rules
 
 - User registration is open, and there are no administrator roles, invitations, or password recovery.
 - The scan and upload workers run in the Next.js Node process. Queued work survives restarts; abandoned jobs are reclaimed after a five-minute lease and retried up to three attempts with backoff. Upload bytes are received and staged during the request, while archive validation, promotion, and indexing run asynchronously.
-- Offline changes, cross-device synchronization, and automated conflict resolution are not implemented.
+- PWA installation and its offline fallback require HTTPS except on localhost; only the fallback page and icons are cached. Offline library and reader data, offline changes, cross-device synchronization, and automated conflict resolution are not implemented.
 - Production-scale load testing and broader deployment security validation remain outstanding.
 
 See [docs/operations.md](docs/operations.md) for deployment, monitoring, backup, restore, and troubleshooting guidance, and [CHECKLIST.md](CHECKLIST.md) and [DELIVERY_PHASES.md](DELIVERY_PHASES.md) for implementation and remaining verification work. No license has been selected for this repository yet.
