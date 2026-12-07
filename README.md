@@ -4,21 +4,59 @@ Veylora is a local-first library and reader for manga, manhwa, manhua, webtoons,
 
 > **Project status:** Veylora is under active development and intended for trusted local use. It supports local username/password accounts, but does not yet include administrator roles, invitations, or password recovery. Do not expose it directly to the public internet.
 
+## Product overview
+
+Veylora is a self-hosted home for a personal collection of manga, manhwa, manhua, webtoons, and comics. It combines archive import and library organization with a focused reader, so you can browse your collection, pick up where you stopped, and keep your reading setup consistent without relying on a hosted reading catalog.
+
+The original CBZ, ZIP, and CBR files stay in the directory configured by `VEYLORA_BOOKS_DIR`. PostgreSQL stores the library index and account data such as reading progress, bookmarks, favorites, collections, and preferences. The library and source archives are shared by accounts on one installation, while reading state and preferences are per account. Veylora is designed for a trusted home or private network; it is not an online content service or a public multi-tenant deployment.
+
+### Screenshots
+
+The account screen adapts to both desktop and narrow mobile viewports:
+
+<p align="center">
+  <img src="docs/screenshots/sign-in-desktop.png" alt="Veylora create-account screen on desktop" width="720" />
+</p>
+
+Reader defaults keep Web and Mobile profiles separate:
+
+<p align="center">
+  <img src="docs/screenshots/reader-settings-desktop.png" alt="Reader defaults for the Web profile" width="720" />
+</p>
+
+The desktop web workflow includes the homepage, library, book details, and reader. User-owned titles and artwork are replaced with generic placeholders in these captures.
+
+<p align="center">
+  <img src="docs/screenshots/home-web.png" alt="Veylora desktop homepage" width="720" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/library-web.png" alt="Veylora desktop library with anonymized series cards" width="720" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/book-details-web.png" alt="Veylora desktop book details and chapter list" width="720" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/reader-web.png" alt="Veylora desktop reader with a neutral artwork placeholder" width="720" />
+</p>
+
+### How to use Veylora
+
+1. **Set up and sign in.** Start Veylora using the [Getting started](#getting-started) steps below, open `http://localhost:3000`, and create the first account. After that, sign in with that account on the devices you use. Progress and account preferences are saved to the configured database.
+2. **Add your collection.** Choose **Import** in the navigation to upload CBZ, ZIP, or CBR chapter archives, or scan the existing books directory. For a new series, add its title and optionally its format, author, description, genres, and cover. For an existing series, choose it and assign chapter numbers before submitting. The importer can process up to 100 archives per request; each archive is limited to 2 GiB and the request to 4 GiB total. Existing chapter files are not overwritten.
+3. **Browse and organize.** Open **My library** to search titles, switch between grid and list layouts, filter by genre/status/collection, and sort by recent activity, title, chapter count, or reading progress. Open a series to review its chapters and metadata. Use Favorites and Collections to build your own shelves; Continue reading and Reading history help you return to recent work.
+4. **Read a chapter.** Select a chapter to open the reader. Choose vertical scrolling or single-page mode, set left-to-right or right-to-left navigation, and tune zoom and page width from Reading settings. The reader saves the current page to your account and resumes from that point later. Chapter images are preloaded in the background with bounded concurrency, while responsive image variants are cached by the server.
+5. **Keep device preferences separate.** In reader settings, choose the Web or Mobile profile and adjust its mode, direction, width, zoom, and controls. Veylora selects the matching profile for the current viewport; both profiles belong to your signed-in account.
+6. **Tune the installation.** Open Settings to manage appearance, default library layout, automatic scanning, storage/cache usage, and reader defaults. The PWA can be installed from a supported browser, but its offline support is currently limited to the fallback page and icons (not offline reading).
+
 ## Features
 
-- Import and organize CBZ, ZIP, and CBR chapters, with chapter numbers supplied by the user.
-- Browse and search series, edit metadata and formats, assign genres, and upload covers.
-- Read chapters in vertical or single-page mode, with reading progress saved per account.
-- Install Veylora as a PWA on supported browsers, with a lightweight offline fallback page.
-- Serve responsive WebP reader variants where appropriate while preserving animated GIFs and bounding derived-image cache usage.
-- Organize favorites and collections, and manage appearance and reader preferences.
-- Manage account usernames and passwords from the profile dialog.
-- Automatically detect added or updated archives and `cover.*` images and queue library indexing; automatic scanning can be disabled in Settings.
-- Persist scan jobs in PostgreSQL, recover abandoned work after a worker lease expires, retry transient failures, and cancel or retry scans from Settings.
-- Process uploads as durable background jobs; promotion uses hard links when supported and an exclusive-copy fallback on filesystems that reject hard links, without overwriting existing chapters.
-- Keep original archives in a configurable directory; serve pages on demand and cache them locally.
-- Track scans and view library and cache storage usage.
-- Expose token-protected Prometheus metrics with ready-to-load alert rules for application health, workers, job queues, and books storage.
+- **Personal library:** Search, filter, sort, and browse series in grid or list layouts. Maintain series metadata, formats, authors, genres, covers, favorites, reading statuses, and collections.
+- **Archive management:** Import multiple chapter archives or scan an existing books directory. Background jobs index archives, report progress, support retry/cancellation, and avoid overwriting existing chapters.
+- **Reader:** Read vertical or single-page, choose reading direction, and adjust page width and zoom. Progress is saved per account; chapter pages use responsive WebP variants where appropriate, preserve animated GIFs, and share a bounded local cache.
+- **Reading organization:** Continue reading, recent activity, history, bookmarks, favorites, and collections make it easier to track a large personal library.
+- **Account preferences:** Store account settings in PostgreSQL, including separate Web and Mobile reader profiles. Manage the account username and password from the profile dialog.
+- **Self-hosting tools:** Configure the archive and cache directories, monitor storage and background jobs, use the health endpoint, and optionally expose token-protected Prometheus metrics with the supplied alert rules.
+- **PWA support:** Install on supported browsers and use the offline fallback page; library data and reading pages are not yet available offline.
 
 ## Technology
 
@@ -152,7 +190,7 @@ monitoring/            Prometheus alert rules
 
 - User registration is open, and there are no administrator roles, invitations, or password recovery.
 - The scan and upload workers run in the Next.js Node process. Queued work survives restarts; abandoned jobs are reclaimed after a five-minute lease and retried up to three attempts with backoff. Upload bytes are received and staged during the request, while archive validation, promotion, and indexing run asynchronously.
-- PWA installation and its offline fallback require HTTPS except on localhost; only the fallback page and icons are cached. Offline library and reader data, offline changes, cross-device synchronization, and automated conflict resolution are not implemented.
+- PWA installation and its offline fallback require HTTPS except on localhost; only the fallback page and icons are cached. Library and reader pages are not available offline. Progress and account preferences are stored in PostgreSQL for use across signed-in devices, but real-time updates and concurrent-edit conflict resolution are not implemented.
 - Production-scale load testing and broader deployment security validation remain outstanding.
 
 See [docs/operations.md](docs/operations.md) for deployment, monitoring, backup, restore, and troubleshooting guidance, and [CHECKLIST.md](CHECKLIST.md) and [DELIVERY_PHASES.md](DELIVERY_PHASES.md) for implementation and remaining verification work. No license has been selected for this repository yet.

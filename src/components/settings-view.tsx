@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronRight, FolderOpen, HardDrive, Library, Moon, RotateCcw, ScanLine, Sun, TabletSmartphone, Trash2, X } from "lucide-react";
-import { usePreferencesStore } from "@/stores/preferences";
+import { usePreferencesStore, useSyncReaderDevice, type ReaderDevice } from "@/stores/preferences";
 import { fetchJson } from "@/services/library";
 
 type Directory = { path: string; status: string; last_scanned_at: string | null };
@@ -157,8 +157,10 @@ function formatBytes(bytes: number) {
 }
 
 export function SettingsView() {
+  useSyncReaderDevice();
   const [message, setMessage] = useState("");
   const [activeSection, setActiveSection] = useState(settingsSections[0].id);
+  const [readerProfileTarget, setReaderProfileTarget] = useState<ReaderDevice | null>(null);
   const queryClient = useQueryClient();
   const previousScanStatuses = useRef(new Map<string, string>());
   const previousUploadStatuses = useRef(new Map<string, string>());
@@ -178,10 +180,11 @@ export function SettingsView() {
   const uploadJobs = uploadHistory?.items ?? EMPTY_UPLOAD_JOBS;
   const theme = usePreferencesStore((state) => state.theme);
   const setTheme = usePreferencesStore((state) => state.setTheme);
-  const readerMode = usePreferencesStore((state) => state.readerMode);
-  const setReaderMode = usePreferencesStore((state) => state.setReaderMode);
-  const direction = usePreferencesStore((state) => state.direction);
-  const setDirection = usePreferencesStore((state) => state.setDirection);
+  const readerDevice = usePreferencesStore((state) => state.readerDevice);
+  const readerProfiles = usePreferencesStore((state) => state.readerProfiles);
+  const updateReaderProfile = usePreferencesStore((state) => state.updateReaderProfile);
+  const selectedReaderProfileDevice = readerProfileTarget ?? readerDevice;
+  const selectedReaderProfile = readerProfiles[selectedReaderProfileDevice];
   const autoScan = usePreferencesStore((state) => state.autoScan);
   const setAutoScan = usePreferencesStore((state) => state.setAutoScan);
 
@@ -327,7 +330,7 @@ export function SettingsView() {
           </div>}
           <p className="upload-hint">Automatic scanning watches the configured folder. Use <strong>Import</strong> in the top bar to upload chapters and add series details.</p>
         </section>
-        <section className="settings-section" id="reader-settings"><div className="settings-section-head"><div className="settings-section-icon"><TabletSmartphone size={17} /></div><div><h2>Reader defaults</h2><p>Comfortable reading, chapter after chapter.</p></div></div><label className="settings-select-row"><span>Default reading direction</span><SettingsSelect value={direction} onChange={(value) => setDirection(value as "rtl" | "ltr")} options={[{ value: "rtl", label: "Right to left" }, { value: "ltr", label: "Left to right" }]} /></label><label className="settings-select-row"><span>Reading mode</span><SettingsSelect value={readerMode} onChange={(value) => setReaderMode(value as "vertical" | "single")} options={[{ value: "vertical", label: "Continuous scroll" }, { value: "single", label: "Single page" }]} /></label></section>
+        <section className="settings-section" id="reader-settings"><div className="settings-section-head"><div className="settings-section-icon"><TabletSmartphone size={17} /></div><div><h2>Reader defaults</h2><p>Separate preferences are saved for web and mobile.</p></div></div><label className="settings-select-row"><span>Settings for</span><SettingsSelect value={selectedReaderProfileDevice} onChange={(value) => setReaderProfileTarget(value as ReaderDevice)} options={[{ value: "web", label: "Web" }, { value: "mobile", label: "Mobile" }]} /></label><label className="settings-select-row"><span>Default reading direction</span><SettingsSelect value={selectedReaderProfile.direction} onChange={(value) => updateReaderProfile(selectedReaderProfileDevice, { direction: value as "rtl" | "ltr" })} options={[{ value: "rtl", label: "Right to left" }, { value: "ltr", label: "Left to right" }]} /></label><label className="settings-select-row"><span>Reading mode</span><SettingsSelect value={selectedReaderProfile.readerMode} onChange={(value) => updateReaderProfile(selectedReaderProfileDevice, { readerMode: value as "vertical" | "single" })} options={[{ value: "vertical", label: "Continuous scroll" }, { value: "single", label: "Single page" }]} /></label></section>
         <section className="settings-section" id="appearance-settings"><div className="settings-section-head"><div className="settings-section-icon"><Moon size={17} /></div><div><h2>Appearance</h2><p>Set the mood for your library.</p></div></div><div className="theme-choices">{["dark", "light", "system"].map((item) => <button key={item} className={`theme-choice ${theme === item ? "chosen" : ""}`} onClick={() => setTheme(item as "dark" | "light" | "system")}><span>{item === "dark" ? <Moon size={17} /> : item === "light" ? <Sun size={17} /> : <HardDrive size={17} />}</span>{item[0].toUpperCase() + item.slice(1)}{theme === item && <Check size={13} />}</button>)}</div></section>
         <section className="settings-section" id="storage-settings"><div className="settings-section-head"><div className="settings-section-icon"><HardDrive size={17} /></div><div><h2>Storage & privacy</h2><p>Your stories stay yours, on this device.</p></div></div><div className="storage-meter"><div className="storage-meter-copy"><strong>Local library storage</strong><span>{formatBytes(storage?.archiveBytes ?? 0)} used <i>of</i> {formatBytes(storage?.availableBytes ?? 0)} available</span></div><div className="storage-meter-bar"><i style={{ width: storage && storage.archiveBytes + storage.cacheBytes > 0 ? `${Math.min(100, storage.archiveBytes / Math.max(storage.archiveBytes + storage.availableBytes, 1) * 100)}%` : "0%" }} /></div><div className="storage-types"><span><i className="storage-series" /> Archives <strong>{formatBytes(storage?.archiveBytes ?? 0)}</strong></span><span><i className="storage-cache" /> Page cache <strong>{formatBytes(storage?.cacheBytes ?? 0)}</strong></span></div></div><button className="settings-action" onClick={() => void clearCache()}><Trash2 size={15} /><span><strong>Clear page cache</strong><small>Cached pages can be regenerated; source archives are untouched.</small></span><ChevronRight size={15} /></button><div className="privacy-note"><Check size={15} /><span><strong>Private by nature.</strong> Veylora doesn&apos;t upload or share your reading data.</span></div></section>
       </div>

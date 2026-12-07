@@ -6,16 +6,32 @@ import { apiError, readJson } from "@/server/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const readerControlsSchema = z.object({
+  pageWidth: z.number().int().min(40).max(100),
+  zoom: z.number().int().min(70).max(140),
+  bottomBarVisible: z.boolean(),
+  pageRailVisible: z.boolean(),
+});
+
+const readerProfileSchema = z.object({
+  readerMode: z.enum(["vertical", "single"]),
+  direction: z.enum(["rtl", "ltr"]),
+  readerSettings: readerControlsSchema,
+});
+
+const readerSettingsSchema = z.union([
+  readerControlsSchema,
+  z.object({
+    web: readerProfileSchema,
+    mobile: readerProfileSchema,
+  }),
+]);
+
 const preferencesSchema = z.object({
   theme: z.enum(["dark", "light", "system"]).optional(),
   readerMode: z.enum(["vertical", "single"]).optional(),
   direction: z.enum(["rtl", "ltr"]).optional(),
-  readerSettings: z.object({
-    pageWidth: z.number().int().min(40).max(100),
-    zoom: z.number().int().min(70).max(140),
-    bottomBarVisible: z.boolean(),
-    pageRailVisible: z.boolean(),
-  }).optional(),
+  readerSettings: readerSettingsSchema.optional(),
   autoScan: z.boolean().optional(),
   language: z.string().min(2).max(16).optional(),
   defaultView: z.enum(["grid", "list"]).optional(),

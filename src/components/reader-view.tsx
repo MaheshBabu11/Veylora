@@ -6,14 +6,41 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowRight, BookOpen, ChevronLeft, ChevronRight, Maximize, Minus, Plus, Settings2, X } from "lucide-react";
-import { usePreferencesStore } from "@/stores/preferences";
-import { fetchJson, useChapter, useChapterPages, useChapters } from "@/services/library";
+import { usePreferencesStore, useSyncReaderDevice, type ReaderDevice } from "@/stores/preferences";
+import { fetchJson, useChapter, useChapterPages, useChapters, type Chapter } from "@/services/library";
 
 const RESPONSIVE_IMAGE_WIDTHS = [640, 960, 1280, 1920] as const;
 
 function readerImageSrcSet(url: string) {
   const separator = url.includes("?") ? "&" : "?";
   return RESPONSIVE_IMAGE_WIDTHS.map((width) => `${url}${separator}width=${width} ${width}w`).join(", ");
+}
+
+function preloadReaderImage(url: string, sizes: string, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const image = new window.Image();
+    const finish = () => {
+      image.onload = null;
+      image.onerror = null;
+      signal.removeEventListener("abort", abort);
+      resolve();
+    };
+    const abort = () => {
+      image.removeAttribute("src");
+      image.removeAttribute("srcset");
+      finish();
+    };
+
+    image.sizes = sizes;
+    image.onload = finish;
+    image.onerror = () => {
+      if (!signal.aborted) console.warn(`Could not preload reader image: ${url}`);
+      finish();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    image.srcset = readerImageSrcSet(url);
+    image.src = url;
+  });
 }
 
 function ReaderStackPage({ url, alt, pageNumber, zoom, pageWidth }: { url: string; alt: string; pageNumber: number; zoom: number; pageWidth: number }) {
@@ -36,11 +63,11 @@ function ReaderStackPage({ url, alt, pageNumber, zoom, pageWidth }: { url: strin
         style={{ objectFit: "contain", transform: `scale(${zoom / 100})` }}
       />
     </picture>
-    <span className="reader-page-number">{String(pageNumber).padStart(2, "0")}</span>
   </div>;
 }
 
 export function ReaderView({ chapterId }: { chapterId: string }) {
+  useSyncReaderDevice();
   const readerRef = useRef<HTMLElement | null>(null);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
@@ -52,12 +79,15 @@ export function ReaderView({ chapterId }: { chapterId: string }) {
   const queryClient = useQueryClient();
   const [pageOverride, setPageOverride] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsDevice, setSettingsDevice] = useState<ReaderDevice | null>(null);
   const readerSettings = usePreferencesStore((state) => state.readerSettings);
-  const setReaderSettings = usePreferencesStore((state) => state.setReaderSettings);
   const direction = usePreferencesStore((state) => state.direction);
-  const setDirection = usePreferencesStore((state) => state.setDirection);
   const mode = usePreferencesStore((state) => state.readerMode);
-  const setMode = usePreferencesStore((state) => state.setReaderMode);
+  const readerDevice = usePreferencesStore((state) => state.readerDevice);
+  const readerProfiles = usePreferencesStore((state) => state.readerProfiles);
+  const updateReaderProfile = usePreferencesStore((state) => state.updateReaderProfile);
+  const profileDevice = settingsDevice ?? readerDevice;
+  const profile = readerProfiles[profileDevice];
   const savedPage = usePreferencesStore((state) => state.progressByChapter[chapterId] ?? chapter?.last_page ?? 1);
   const saveReaderProgress = usePreferencesStore((state) => state.setReaderProgress);
   const { bottomBarVisible, pageRailVisible, pageWidth, zoom } = readerSettings;
@@ -65,6 +95,8 @@ export function ReaderView({ chapterId }: { chapterId: string }) {
   const [saveMessage, setSaveMessage] = useState("Progress saved");
   const totalPages = chapter?.page_count ?? 1;
   const page = Math.min(totalPages, Math.max(1, pageOverride ?? savedPage));
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const chapterIndex = chapters.findIndex((item) => item.id === chapterId);
   const previousChapter = chapterIndex > 0 ? chapters[chapterIndex - 1] : undefined;
   const nextChapter = chapterIndex >= 0 ? chapters[chapterIndex + 1] : undefined;
@@ -94,36 +126,56 @@ export function ReaderView({ chapterId }: { chapterId: string }) {
     if (document.fullscreenElement) void document.exitFullscreen();
     else if (readerRef.current?.requestFullscreen) void readerRef.current.requestFullscreen();
   }, []);
-  const scrollToReaderPage = useCallback((targetPage: number) => {
+  const scrollToReaderPage = useCallback((targetPage: number, behavior: ScrollBehavior = "smooth") => {
     const pageIndex = pages.findIndex((item) => item.pageNumber === targetPage);
     if (!readerScrollRef.current || pageIndex < 0) return false;
 
-    verticalVirtualizer.scrollToIndex(pageIndex, { align: "start", behavior: "smooth" });
+    verticalVirtualizer.scrollToIndex(pageIndex, { align: "start", behavior });
     return true;
   }, [pages, verticalVirtualizer]);
 
   useEffect(() => {
     if (mode !== "vertical" || !chapter || pages.length === 0 || hasRestoredProgress.current) return;
     const frame = window.requestAnimationFrame(() => {
-      hasRestoredProgress.current = scrollToReaderPage(page);
+      hasRestoredProgress.current = scrollToReaderPage(page, "auto");
     });
     return () => window.cancelAnimationFrame(frame);
   }, [chapter, mode, page, pages.length, scrollToReaderPage]);
+
+  useEffect(() => {
+    if (pages.length === 0) return;
+    const controller = new AbortController();
+    const orderedPages = [...pages].sort((a, b) => Math.abs(a.pageNumber - pageRef.current) - Math.abs(b.pageNumber - pageRef.current));
+    let nextIndex = 0;
+    const preloadNext = async () => {
+      while (!controller.signal.aborted && nextIndex < orderedPages.length) {
+        const item = orderedPages[nextIndex++];
+        await preloadReaderImage(item.url, `${pageWidth}vw`, controller.signal);
+      }
+    };
+
+    void Promise.all(Array.from({ length: Math.min(3, orderedPages.length) }, preloadNext)).catch((preloadError: unknown) => {
+      if (!controller.signal.aborted) console.error("Could not preload chapter images.", preloadError);
+    });
+    return () => controller.abort();
+  }, [chapterId, pageWidth, pages]);
 
   useEffect(() => {
     if (!chapter || page > totalPages) return;
     const timeout = window.setTimeout(() => {
       saveReaderProgress(chapterId, page);
       setSaveMessage("Saving progress…");
-      void fetchJson("/api/reading-progress", {
+      void fetchJson<{ updatedAt: string }>("/api/reading-progress", {
         method: "POST",
         body: JSON.stringify({ chapterId, page }),
-      }).then(async () => {
+      }).then(async ({ updatedAt }) => {
         setSaveMessage("Progress saved");
+        queryClient.setQueryData<Chapter[]>(["chapters", seriesId], (currentChapters) => currentChapters?.map((item) => item.id === chapterId
+          ? { ...item, last_page: page, last_read: updatedAt }
+          : item));
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["reading-progress"] }),
           queryClient.invalidateQueries({ queryKey: ["series"] }),
-          queryClient.invalidateQueries({ queryKey: ["chapters", seriesId] }),
         ]);
       }).catch((saveError: unknown) => {
         setSaveMessage(saveError instanceof Error ? saveError.message : "Could not save progress.");
@@ -249,34 +301,41 @@ export function ReaderView({ chapterId }: { chapterId: string }) {
         <button onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={15} /></button>
       </div>
       <div className="reader-setting">
+        <span>Settings for</span>
+        <div className="reader-segment">
+          <button className={profileDevice === "web" ? "active" : ""} onClick={() => setSettingsDevice("web")}>Web</button>
+          <button className={profileDevice === "mobile" ? "active" : ""} onClick={() => setSettingsDevice("mobile")}>Mobile</button>
+        </div>
+      </div>
+      <div className="reader-setting">
         <span>Reading mode</span>
         <div className="reader-segment">
-          <button className={mode === "vertical" ? "active" : ""} onClick={() => setMode("vertical")}><ArrowDown size={14} /> Vertical</button>
-          <button className={mode === "single" ? "active" : ""} onClick={() => setMode("single")}><BookOpen size={14} /> Single page</button>
+          <button className={profile.readerMode === "vertical" ? "active" : ""} onClick={() => updateReaderProfile(profileDevice, { readerMode: "vertical" })}><ArrowDown size={14} /> Vertical</button>
+          <button className={profile.readerMode === "single" ? "active" : ""} onClick={() => updateReaderProfile(profileDevice, { readerMode: "single" })}><BookOpen size={14} /> Single page</button>
         </div>
       </div>
       <div className="reader-setting">
         <span>Reading direction</span>
         <div className="reader-segment">
-          <button className={direction === "rtl" ? "active" : ""} onClick={() => setDirection("rtl")}><ArrowRight size={14} /> Right to left</button>
-          <button className={direction === "ltr" ? "active" : ""} onClick={() => setDirection("ltr")}><ArrowLeft size={14} /> Left to right</button>
+          <button className={profile.direction === "rtl" ? "active" : ""} onClick={() => updateReaderProfile(profileDevice, { direction: "rtl" })}><ArrowRight size={14} /> Right to left</button>
+          <button className={profile.direction === "ltr" ? "active" : ""} onClick={() => updateReaderProfile(profileDevice, { direction: "ltr" })}><ArrowLeft size={14} /> Left to right</button>
         </div>
       </div>
       <div className="reader-setting reader-visibility-setting">
         <span>Reader controls</span>
-        <label><input type="checkbox" checked={bottomBarVisible} onChange={(event) => setReaderSettings({ bottomBarVisible: event.target.checked })} /> Show bottom bar</label>
-        <label><input type="checkbox" checked={pageRailVisible} onChange={(event) => setReaderSettings({ pageRailVisible: event.target.checked })} /> Show side page indicator</label>
+        <label><input type="checkbox" checked={profile.readerSettings.bottomBarVisible} onChange={(event) => updateReaderProfile(profileDevice, { readerSettings: { bottomBarVisible: event.target.checked } })} /> Show bottom bar</label>
+        <label><input type="checkbox" checked={profile.readerSettings.pageRailVisible} onChange={(event) => updateReaderProfile(profileDevice, { readerSettings: { pageRailVisible: event.target.checked } })} /> Show side page indicator</label>
       </div>
-      {mode === "vertical" && <div className="reader-setting reader-width-setting">
-        <div><span>Vertical page width</span><strong>{pageWidth}%</strong></div>
-        <input aria-label="Vertical page width" type="range" min="40" max="100" step="5" value={pageWidth} onChange={(event) => setReaderSettings({ pageWidth: Number(event.target.value) })} />
+      {profile.readerMode === "vertical" && <div className="reader-setting reader-width-setting">
+        <div><span>Vertical page width</span><strong>{profile.readerSettings.pageWidth}%</strong></div>
+        <input aria-label="Vertical page width" type="range" min="40" max="100" step="5" value={profile.readerSettings.pageWidth} onChange={(event) => updateReaderProfile(profileDevice, { readerSettings: { pageWidth: Number(event.target.value) } })} />
       </div>}
       <div className="reader-setting zoom-setting">
         <span>Image zoom</span>
         <div>
-          <button onClick={() => setReaderSettings({ zoom: Math.max(70, zoom - 10) })} aria-label="Zoom out"><Minus size={13} /></button>
-          <span>{zoom}%</span>
-          <button onClick={() => setReaderSettings({ zoom: Math.min(140, zoom + 10) })} aria-label="Zoom in"><Plus size={13} /></button>
+          <button onClick={() => updateReaderProfile(profileDevice, { readerSettings: { zoom: Math.max(70, profile.readerSettings.zoom - 10) } })} aria-label="Zoom out"><Minus size={13} /></button>
+          <span>{profile.readerSettings.zoom}%</span>
+          <button onClick={() => updateReaderProfile(profileDevice, { readerSettings: { zoom: Math.min(140, profile.readerSettings.zoom + 10) } })} aria-label="Zoom in"><Plus size={13} /></button>
         </div>
       </div>
       <div className="reader-key-hint">← → <span>Change page</span><kbd>F</kbd><span>Fullscreen</span></div>

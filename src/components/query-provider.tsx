@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { fetchJson, useSession } from "@/services/library";
-import { usePreferencesStore, type ReaderSettings } from "@/stores/preferences";
+import { usePreferencesStore, type SavedReaderProfiles } from "@/stores/preferences";
 
 function PreferencesHydrator() {
   const { data: user } = useSession();
@@ -13,7 +13,7 @@ function PreferencesHydrator() {
       theme: "dark" | "light" | "system";
       readerMode: "vertical" | "single";
       direction: "rtl" | "ltr";
-      readerSettings: Partial<ReaderSettings>;
+      readerSettings: SavedReaderProfiles;
       autoScan: boolean;
       defaultView: "grid" | "list";
     }>("/api/preferences"),

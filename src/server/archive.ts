@@ -14,9 +14,11 @@ const MAX_ARCHIVE_ENTRIES = 100_000;
 const MAX_ARCHIVE_EXPANDED_BYTES = 20 * 1024 ** 3;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 const CACHE_LIMIT_BYTES = 4 * 1024 * 1024 * 1024;
+const CACHE_PRUNE_INTERVAL_MS = 60_000;
 export const ARCHIVE_IMAGE_WIDTHS = [640, 960, 1280, 1920] as const;
 export type ArchiveImageWidth = typeof ARCHIVE_IMAGE_WIDTHS[number];
 const variantOperations = new Map<string, Promise<Buffer>>();
+const cachePruneStates = new Map<string, { lastPrunedAt: number; operation?: Promise<void> }>();
 
 export type ArchiveImage = { entry: string; contentType: string };
 
@@ -144,23 +146,38 @@ async function readRarImage(archivePath: string, entry: string) {
   }
 }
 
-async function pruneCache(root: string) {
+async function pruneCacheDirectory(root: string) {
   const entries = await readdir(root, { withFileTypes: true });
-  const cached: { path: string; size: number; accessedAt: number }[] = [];
-  let total = 0;
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".page")) continue;
-    const fullPath = path.join(root, entry.name);
-    const info = await stat(fullPath);
-    total += info.size;
-    cached.push({ path: fullPath, size: info.size, accessedAt: info.atimeMs });
-  }
+  const cached = await Promise.all(entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".page"))
+    .map(async (entry) => {
+      const fullPath = path.join(root, entry.name);
+      const info = await stat(fullPath);
+      return { path: fullPath, size: info.size, accessedAt: info.atimeMs };
+    }));
+  let total = cached.reduce((sum, item) => sum + item.size, 0);
   if (total <= CACHE_LIMIT_BYTES) return;
   cached.sort((a, b) => a.accessedAt - b.accessedAt);
   for (const item of cached) {
     await unlink(item.path);
     total -= item.size;
     if (total <= CACHE_LIMIT_BYTES) break;
+  }
+}
+
+async function pruneCache(root: string) {
+  const state = cachePruneStates.get(root) ?? { lastPrunedAt: 0 };
+  if (state.operation) return state.operation;
+  if (Date.now() - state.lastPrunedAt < CACHE_PRUNE_INTERVAL_MS) return;
+
+  const operation = pruneCacheDirectory(root);
+  state.operation = operation;
+  cachePruneStates.set(root, state);
+  try {
+    await operation;
+    state.lastPrunedAt = Date.now();
+  } finally {
+    delete state.operation;
   }
 }
 
